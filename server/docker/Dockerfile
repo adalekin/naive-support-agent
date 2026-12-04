@@ -15,7 +15,7 @@ COPY internal ./internal
 COPY migrations ./migrations
 
 
-FROM python:3.12-slim
+FROM python:3.12-slim AS runtime
 
 # git keeps the clone of the code; ffmpeg takes frames out of the videos clients send.
 # Packages come from the Yandex mirror.
@@ -34,3 +34,14 @@ ENV PATH="/app/.venv/bin:$PATH" \
 USER nobody
 
 CMD ["python", "cmd/bot/main.py"]
+
+
+FROM build AS reply-reader-build
+RUN uv sync --frozen --no-dev --extra reply-reader
+
+FROM runtime AS reply-reader
+COPY --from=reply-reader-build /app/.venv /app/.venv
+CMD ["python", "cmd/reply_reader/main.py"]
+
+# Preserve the default image: the user-account dependency is installed only in the sidecar.
+FROM runtime AS app

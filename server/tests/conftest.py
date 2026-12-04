@@ -57,7 +57,12 @@ TEST_ENVIRONMENT = {
 @pytest.fixture
 def environment(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     """The test settings in the environment; a test changes or drops a variable with ``monkeypatch``."""
-    for name in TEST_ENVIRONMENT:
+    for name in (
+        *TEST_ENVIRONMENT,
+        "TELEGRAM_REPLY_READER_URL",
+        "TELEGRAM_REPLY_READER_CHAT_ID",
+        "TELEGRAM_REPLY_READER_TOKEN",
+    ):
         monkeypatch.delenv(name, raising=False)
     for name, value in TEST_ENVIRONMENT.items():
         monkeypatch.setenv(name, value)

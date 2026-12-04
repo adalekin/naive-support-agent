@@ -13,6 +13,7 @@ without a trace; one addressed to it by someone without access is journaled by n
 
 import dataclasses
 import datetime
+import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
@@ -50,6 +51,7 @@ class Policy:
 
     bot_username: str
     groups: frozenset[int]
+    reply_reader_chat_id: int | None = None
 
 
 class Handler[E: Event](ABC):
@@ -179,16 +181,26 @@ class HandleMessage(Handler[Said]):
 
         case = await cases.open(event.chat_id, event.message_id, event.chat_type == "private", staff.identity.subject)
         kind = TurnKind.OWNER_MENTION if owner_mention else TurnKind.REQUEST
-        await cases.enqueue(case, kind, turn_payload(event, staff))
+        payload = turn_payload(event, staff)
+        if event.chat_id == self._policy.reply_reader_chat_id and event.reply_to is None:
+            # Kept with the turn so retries use the same exact cross-account correlation.
+            payload["reply_context_marker"] = f"ctx_{uuid.uuid4().hex}"
+            payload["reply_context_ack"] = "needed" if owner_mention else "pending"
+        turn = await cases.enqueue(case, kind, payload)
         if not owner_mention:
             # Said before the model is called: an investigation takes minutes.
             desk.outbox.add(
                 Send(
                     event.chat_id,
-                    Text(self._words.say("taken")),
+                    Text(
+                        self._words.say("taken_context", marker=payload["reply_context_marker"])
+                        if "reply_context_marker" in payload
+                        else self._words.say("taken")
+                    ),
                     reply_to=event.message_id,
                     thread_id=event.thread_id,
                     case_id=case.id,
+                    ack_turn_id=turn.id if "reply_context_marker" in payload else None,
                 )
             )
 

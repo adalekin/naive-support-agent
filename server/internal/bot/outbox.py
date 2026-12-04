@@ -21,6 +21,8 @@ class Send:
     #: The case the message belongs to: a reply to it continues the case.
     case_id: int | None = None
     role: MessageRole = MessageRole.NOTE
+    #: A marked turn may fetch context only after this acknowledgment was delivered.
+    ack_turn_id: int | None = None
 
 
 @dataclass(frozen=True)

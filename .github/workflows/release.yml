@@ -41,6 +41,16 @@ jobs:
           push: true
           tags: ${{ steps.release.outputs.namespace }}/naive-support-agent:${{ steps.release.outputs.version }}
 
+      - name: Publish the reply reader image
+        uses: docker/build-push-action@v7
+        with:
+          context: server
+          file: server/docker/Dockerfile
+          target: reply-reader
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.release.outputs.namespace }}/naive-support-agent:reply-reader-${{ steps.release.outputs.version }}
+
       - uses: azure/setup-helm@v5
 
       - name: Publish the chart

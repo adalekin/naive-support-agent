@@ -143,7 +143,7 @@ class FakeTelegram:
 
 
 class Harness:
-    def __init__(self, database, httpx_mock, model: FakeModel, groups=frozenset({GROUP})) -> None:
+    def __init__(self, database, httpx_mock, model: FakeModel, groups=frozenset({GROUP}), reply_reader=None) -> None:
         self.database = database
         self.telegram = FakeTelegram(httpx_mock)
         self.provider = FakeProvider(httpx_mock)
@@ -171,8 +171,9 @@ class Harness:
             personal_fields=INSTRUCTIONS.personal_fields,
             postman=self.postman,
             concurrency=4,
+            reply_reader=reply_reader,
         )
-        policy = Policy("assistant_test_bot", groups)
+        policy = Policy("assistant_test_bot", groups, GROUP if reply_reader is not None else None)
         self.listener = TelegramListener(
             gateway,
             database,

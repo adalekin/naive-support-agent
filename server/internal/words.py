@@ -23,6 +23,9 @@ WORDS: dict[str, dict[str, str]] = {
         "Попробуйте позже.",
         "provider_unavailable": "Провайдер входа сейчас не отвечает, ссылку для входа выдать не могу. Попробуйте позже.",
         "taken": "Взялся за разбор.",
+        "taken_context": "Взялся за разбор.\n\n{marker}",
+        "context_ack_failed": "Не удалось подтвердить доставку сообщения о начале разбора. "
+        "Исходное сообщение не читал. Пришлите запрос ещё раз.",
         "busy_failed": "Разбор не получился: {reason}. Кейс можно прислать ещё раз.",
         "rate_up": "Помогло",
         "rate_down": "Не помогло",
@@ -66,6 +69,9 @@ WORDS: dict[str, dict[str, str]] = {
         "provider_unavailable": "The sign-in provider does not answer, so I cannot give you a sign-in link. "
         "Try again later.",
         "taken": "On it.",
+        "taken_context": "On it.\n\n{marker}",
+        "context_ack_failed": "The investigation acknowledgment could not be confirmed. "
+        "The original was not read. Please send the request again.",
         "busy_failed": "The investigation failed: {reason}. You can send the case again.",
         "rate_up": "Helped",
         "rate_down": "Did not help",

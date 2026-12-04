@@ -5,8 +5,9 @@ up to a limit. A turn is marked done in the same transaction that saves what it 
 """
 
 import asyncio
+import base64
 import datetime
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from loguru import logger
@@ -25,8 +26,12 @@ from internal.privacy.pseudonymizer import LABEL, LabelMap, Pseudonymizer
 from internal.repository import CaseRepository, Journal
 from internal.sources.attachments import AttachmentReader
 from internal.sources.base import SourceRegistry
+from internal.sources.reply_context import ReplyContext, ReplyContextReader
 from internal.telegram import Attachment, Button, Text
 from internal.words import Words
+
+ACK_DELIVERY_TIMEOUT_SECONDS = 60
+ACK_DELIVERY_POLL_SECONDS = 0.1
 
 OPERATOR_NOTES = {
     TurnKind.RETRY: "The person who asked rated your previous answer as not helpful, and this message says what "
@@ -55,6 +60,7 @@ class RequestInput:
     attachments: dict[str, Attachment]
     labels: set[str]
     text: str
+    images: dict[str, bytes] = field(default_factory=dict)
 
 
 class CaseWorker:
@@ -70,12 +76,14 @@ class CaseWorker:
         personal_fields: frozenset[str],
         postman: Postman,
         concurrency: int,
+        reply_reader: ReplyContextReader | None = None,
     ) -> None:
         self._database = database
         self._agent = agent
         self._classifier = classifier
         self._registry = registry
         self._reader = reader
+        self._reply_reader = reply_reader
         self._guard = guard
         self._words = words
         self._personal_fields = personal_fields
@@ -154,24 +162,47 @@ class CaseWorker:
                 async with self._database.unit_of_work() as session:
                     await session.execute(delete(Case).where(Case.id == case.id))
                 return
-            await self._postman.deliver(
-                Outbox(
-                    [
-                        Send(
-                            payload["chat_id"],
-                            Text(self._words.say("taken")),
-                            reply_to=payload["message_id"],
-                            thread_id=payload["thread_id"],
-                            case_id=case.id,
-                        )
-                    ]
+            # A restart/retry must not send the same marker twice: an uncertain delivery
+            # is unavailable, never a reason to create an ambiguous acknowledgment chain.
+            if "reply_context_marker" not in payload or payload.get("reply_context_ack") == "needed":
+                if "reply_context_marker" in payload:
+                    async with self._database.unit_of_work() as session:
+                        stored = await session.get(CaseTurn, turn.id, with_for_update=True)
+                        stored.payload = {**stored.payload, "reply_context_ack": "pending"}
+                await self._postman.deliver(
+                    Outbox(
+                        [
+                            Send(
+                                payload["chat_id"],
+                                Text(
+                                    self._words.say("taken_context", marker=payload["reply_context_marker"])
+                                    if "reply_context_marker" in payload
+                                    else self._words.say("taken")
+                                ),
+                                reply_to=payload["message_id"],
+                                thread_id=payload["thread_id"],
+                                case_id=case.id,
+                                ack_turn_id=turn.id if "reply_context_marker" in payload else None,
+                            )
+                        ]
+                    )
                 )
-            )
 
-        request = await self._request_input(turn, case, pseudonymizer)
+        if "reply_context_marker" in payload and not await self._ack_delivered(turn):
+            outbox.say(
+                payload["chat_id"],
+                self._words.say("context_ack_failed"),
+                reply_to=payload["message_id"],
+                thread_id=payload["thread_id"],
+                case_id=case.id,
+            )
+            await self._finish(turn, outbox)
+            return
+
         # A source down since the start or since a failure gets one more try before the case,
         # not only on the periodic retry: the case would otherwise go without it.
         await self._registry.restart_down()
+        request = await self._request_input(turn, case, pseudonymizer)
         gateway = self._registry.gateway(pseudonymizer)
         context = CaseContext(
             database=self._database,
@@ -197,9 +228,34 @@ class CaseWorker:
         unavailable = self._registry.unavailable_note()
         if unavailable is not None:
             note = f"{note}\n\n{unavailable}" if note else unavailable
-        images: dict[str, bytes] = {}
+        images = dict(request.images)
         outcome = await self._agent.run(context, request.content, note, images)
         await self._save(turn, context, outcome, request, images)
+
+    async def _ack_delivered(self, turn: CaseTurn) -> bool:
+        """Wait for the persisted delivery outcome, not for a guessed indexing delay.
+
+        A process lost between send and outcome cannot safely resend the marker. Bound
+        that uncertain wait as well, then close the turn explicitly without fetching.
+        """
+        try:
+            async with asyncio.timeout(ACK_DELIVERY_TIMEOUT_SECONDS):
+                while True:
+                    async with self._database.unit_of_work() as session:
+                        stored = await session.get(CaseTurn, turn.id)
+                        state = stored.payload.get("reply_context_ack") if stored is not None else None
+                    if state != "pending":
+                        return state == "delivered"
+                    await asyncio.sleep(ACK_DELIVERY_POLL_SECONDS)
+        except TimeoutError:
+            async with self._database.unit_of_work() as session:
+                stored = await session.get(CaseTurn, turn.id, with_for_update=True)
+                if stored is not None:
+                    if stored.payload.get("reply_context_ack") == "delivered":
+                        return True
+                    if stored.payload.get("reply_context_ack") == "pending":
+                        stored.payload = {**stored.payload, "reply_context_ack": "failed"}
+            return False
 
     async def _staff(self, telegram_user_id: int) -> tuple[Staff | None, bool]:
         """The person of the turn, checked at the provider again. Second: whether the provider was away."""
@@ -245,8 +301,56 @@ class CaseWorker:
                 continue
             content.append({"type": "text", "text": f"Attachment {key} ({read.display_name}):"})
             content.extend(read.blocks)
+        images: dict[str, bytes] = {}
+        marker = payload.get("reply_context_marker")
+        if self._reply_reader is not None and marker is not None and payload["quoted"] is None and not case.private:
+            remote = ReplyContext.model_validate(
+                await self._reply_reader.read(payload["chat_id"], marker, payload["staff_telegram_id"])
+            )
+            if remote.status == "unavailable":
+                content.append(
+                    {
+                        "type": "text",
+                        "text": "The original reply context is unavailable. "
+                        "Do not infer it from nearby messages or assume there was no original.",
+                    }
+                )
+            elif remote.status == "ok":
+                quoted_text = pseudonymizer.mask_source_text(remote.text)
+                content.append({"type": "text", "text": f"The message it replies to:\n{quoted_text or '(no text)'}"})
+                for media in remote.media:
+                    # Empty file_id is intentional: remote media is never added to reusable attachments.
+                    media_bytes = media.content()
+                    attachment = Attachment(media.kind, "", media.name, media.mime_type, len(media_bytes))
+                    try:
+                        async with asyncio.timeout(120):
+                            read = await self._reader.read_content(attachment, media_bytes)
+                    except TimeoutError:
+                        content.append({"type": "text", "text": "Original attachment processing timed out."})
+                        continue
+                    if read.unread_reason is not None:
+                        content.append(
+                            {"type": "text", "text": f"Original attachment could not be read: {read.unread_reason}."}
+                        )
+                    else:
+                        for block in read.blocks:
+                            if block["type"] == "text":
+                                block = {**block, "text": pseudonymizer.mask_source_text(block["text"])}
+                            elif block["type"] == "image":
+                                key = f"reply_image_{len(images) + 1}"
+                                images[key] = base64.b64decode(block["source"]["data"])
+                                content.append({"type": "text", "text": f"Original image {key}:"})
+                            content.append(block)
+                if remote.unread_media:
+                    content.append(
+                        {
+                            "type": "text",
+                            "text": "Original attachment is unavailable or exceeds "
+                            "the reader limits. The original media was not fully read.",
+                        }
+                    )
         labels = {match.group() for match in LABEL.finditer(f"{text}\n{quoted_text}")}
-        return RequestInput(content, attachments, labels, f"{text}\n{quoted_text}")
+        return RequestInput(content, attachments, labels, f"{text}\n{quoted_text}", images)
 
     async def _save(
         self,

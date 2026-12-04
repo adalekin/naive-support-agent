@@ -19,6 +19,12 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.1.6",
 ]
 
+[project.optional-dependencies]
+reply-reader = [
+    "telethon>=1.42,<2",
+    "python-socks[asyncio]>=2.7,<3",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=9.1.1",

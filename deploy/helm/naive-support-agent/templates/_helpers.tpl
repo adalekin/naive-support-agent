@@ -120,3 +120,22 @@ imagePullSecrets:
 {{ include "assistant.secretEnv" (dict "root" $ "name" "MODEL_PROXY_URL") }}
 {{- end }}
 {{- end -}}
+
+{{/* The migration Job does not read replies and does not receive their transport token. */}}
+{{- define "assistant.replyReaderEnv" -}}
+{{- with .Values.settings.telegram.replyReader }}
+{{- if .url }}
+- name: TELEGRAM_REPLY_READER_URL
+  value: {{ .url | quote }}
+- name: TELEGRAM_REPLY_READER_CHAT_ID
+  value: {{ required "settings.telegram.replyReader.chatId is required" .chatId | int64 | quote }}
+- name: TELEGRAM_REPLY_READER_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ required "settings.telegram.replyReader.existingSecret is required" .existingSecret }}
+      key: TELEGRAM_REPLY_READER_TOKEN
+{{- else if or .chatId .existingSecret }}
+{{- fail "settings.telegram.replyReader.url is required when the reader is configured" }}
+{{- end }}
+{{- end }}
+{{- end -}}

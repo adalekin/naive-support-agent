@@ -32,6 +32,9 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           env:
             {{- include "assistant.env" . | nindent 12 }}
+            {{- with include "assistant.replyReaderEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
           {{- with .Values.sources.existingSecret }}
           envFrom:
             - secretRef:

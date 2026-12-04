@@ -47,6 +47,10 @@ class AttachmentReader:
         except TelegramUnavailable:
             return ReadAttachment(attachment, [], "the file could not be downloaded")
 
+        return await self.read_content(attachment, content)
+
+    async def read_content(self, attachment: Attachment, content: bytes) -> ReadAttachment:
+        """Decode already downloaded media, without treating account-local ids as Bot API file ids."""
         mime = attachment.mime_type or ""
         if attachment.kind == "photo" or mime in IMAGE_TYPES:
             return ReadAttachment(attachment, [_image(mime or "image/jpeg", content)], None)
@@ -89,8 +93,11 @@ async def _run(*command: str) -> bytes | None:
     )
     try:
         out, _ = await asyncio.wait_for(process.communicate(), FFMPEG_TIMEOUT_SECONDS)
-    except TimeoutError:
+    except (TimeoutError, asyncio.CancelledError) as exc:
         process.kill()
+        await process.wait()
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         return None
     return out if process.returncode == 0 else None
 

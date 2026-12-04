@@ -19,6 +19,7 @@ settings:
     analytics: admin
     analyticsClaim: resource_access.admin-panel.roles
   model:
+    provider: anthropic
     name: claude-opus-5-5
     effort: high
     caseTokenBudget: 400000

@@ -13,6 +13,13 @@ settings:
     # Numbers of the internal group chats the assistant works in; none means private chats only.
     # Only groups of the organization's staff, never a chat with clients.
     groups: []
+    # Optional private reply context sidecar. All three settings must be set to enable it.
+    # Its personal Telegram session belongs only in the sidecar, never in sources.existingSecret.
+    replyReader:
+      url: ""
+      chatId: ""
+      # Secret containing TELEGRAM_REPLY_READER_TOKEN only (at least 32 random characters).
+      existingSecret: ""
   # Language of the assistant's own messages: ru or en. Answers follow the instructions.
   locale: ""
   # OpenID Connect provider of the organization, with the device authorization grant on for the client

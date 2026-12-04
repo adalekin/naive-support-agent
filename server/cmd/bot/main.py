@@ -26,6 +26,7 @@ def main() -> None:
         *([settings.MODEL_PROXY_URL] if settings.MODEL_PROXY_URL else []),
         settings.ENCRYPTION_KEY,
         settings.DB_PASSWORD,
+        *([settings.TELEGRAM_REPLY_READER_TOKEN] if settings.TELEGRAM_REPLY_READER_TOKEN else []),
         *([settings.TELEGRAM_PROXY_URL] if settings.TELEGRAM_PROXY_URL else []),
     ]
     # What the sources are given: passwords of their databases, tokens of their services.

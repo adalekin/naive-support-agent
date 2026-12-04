@@ -47,7 +47,7 @@ jobs:
           grep -rqs mirror.yandex.ru /etc/apt/apt-mirrors.txt /etc/apt/sources.list /etc/apt/sources.list.d/
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg git
-      - run: uv sync --python 3.12 --frozen
+      - run: uv sync --python 3.12 --frozen --extra reply-reader
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pytest
@@ -63,6 +63,10 @@ jobs:
       - run: |
           out=$(docker run --rm assistant:ci 2>&1) && exit 1
           echo "$out" | grep -q "Invalid installation settings: TELEGRAM_BOT_TOKEN"
+      - run: docker build --target reply-reader -t reply-reader:ci -f server/docker/Dockerfile server
+      - run: |
+          out=$(docker run --rm reply-reader:ci 2>&1) && exit 1
+          echo "$out" | grep -q "Invalid reply reader settings: REPLY_READER_EGRESS"
 
   chart:
     runs-on: ubuntu-latest

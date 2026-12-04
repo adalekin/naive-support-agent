@@ -2,6 +2,7 @@ from loguru import logger
 
 from internal.bot.outbox import AnswerPress, ChangeKeyboard, Leave, Outbox, Send, SendMedia
 from internal.db import Database
+from internal.entity import CaseTurn
 from internal.repository import CaseRepository
 from internal.telegram import ChatClosed, RichMessage, TelegramGateway, TelegramUnavailable, Text
 
@@ -18,6 +19,7 @@ class Postman:
 
     async def deliver(self, outbox: Outbox) -> None:
         for reply in outbox.replies:
+            delivery = "failed"
             try:
                 match reply:
                     case Send(text=RichMessage() as rich):
@@ -45,9 +47,21 @@ class Postman:
                         await self._telegram.set_keyboard(reply.chat_id, reply.message_id, reply.keyboard)
                     case Leave():
                         await self._telegram.leave_chat(reply.chat_id)
+                delivery = "delivered"
             except (TelegramUnavailable, ChatClosed) as exc:
                 # What the event did is committed; the message is lost, not the work.
                 logger.warning("A message of the assistant was not delivered: {}", type(exc).__name__)
+            finally:
+                if isinstance(reply, Send) and reply.ack_turn_id is not None:
+                    async with self._database.unit_of_work() as session:
+                        turn = await session.get(CaseTurn, reply.ack_turn_id, with_for_update=True)
+                        if (
+                            turn is not None
+                            and turn.case_id == reply.case_id
+                            and turn.payload.get("reply_context_ack") == "pending"
+                        ):
+                            # Replace encrypted JSON to persist the outcome, including cancellation/failure.
+                            turn.payload = {**turn.payload, "reply_context_ack": delivery}
 
     async def _remember(self, chat_id: int, message_id: int, case_id: int | None, reply: Send | SendMedia) -> None:
         if case_id is None:

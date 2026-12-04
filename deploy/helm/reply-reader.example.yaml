@@ -1,0 +1,50 @@
+# Overlay for naive-support-agent. Replace empty values and the image tag before use.
+# Session provisioning/login is intentionally outside the application and this chart.
+settings:
+  telegram:
+    replyReader:
+      url: http://127.0.0.1:8099/mcp
+      # The same negative numeric id as REPLY_READER_CHAT_ID below; must be in telegram.groups.
+      chatId: ""
+      existingSecret: reply-reader-transport
+
+extraContainers:
+  - name: reply-reader
+    # Built with: docker build --target reply-reader -f server/docker/Dockerfile server
+    image: reply-reader:VERSION
+    env:
+      - name: REPLY_READER_CHAT_ID
+        value: ""
+      - name: REPLY_READER_BOT_ID
+        value: ""
+      - name: REPLY_READER_BOT_USERNAME
+        value: ""
+      - name: REPLY_READER_TOKEN
+        valueFrom:
+          secretKeyRef:
+            name: reply-reader-transport
+            key: TELEGRAM_REPLY_READER_TOKEN
+      - name: REPLY_READER_EGRESS
+        value: direct
+      # For proxy mode, set the value above to proxy and add this Secret reference:
+      # - name: REPLY_READER_PROXY_URL
+      #   valueFrom:
+      #     secretKeyRef:
+      #       name: reply-reader-proxy
+      #       key: REPLY_READER_PROXY_URL
+      # The URL must be socks5://[user:password@]host:port. No direct fallback.
+    # Only this container receives the separately provisioned user session and Telegram API credentials.
+    # Keys: REPLY_READER_API_ID, REPLY_READER_API_HASH, REPLY_READER_SESSION (StringSession).
+    envFrom:
+      - secretRef:
+          name: reply-reader-session
+    resources:
+      requests:
+        memory: 128Mi
+      limits:
+        memory: 512Mi
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: [ALL]

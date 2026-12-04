@@ -31,6 +31,7 @@ from internal.db import Database
 from internal.sources.attachments import AttachmentReader
 from internal.sources.base import Source, SourceRegistry, SourceUnavailable
 from internal.sources.mcp import McpSource
+from internal.sources.reply_context import ReplyContextReader
 from internal.sources.repository import RepositorySource
 from internal.telegram import MembershipChanged, Pressed, Said, TelegramGateway, TelegramUnavailable
 from internal.words import Words
@@ -83,6 +84,25 @@ class Assistant:
                 repository = RepositorySource(spec, clones)
                 self.repositories.append(repository)
                 sources.append(repository)
+        reply_reader = None
+        if settings.TELEGRAM_REPLY_READER_URL is not None:
+            if any(source.name == "telegram_reply_context" for source in sources):
+                raise ValueError("telegram_reply_context is reserved for the private reply reader")
+            source = McpSource(
+                McpSourceSpec(
+                    kind="mcp",
+                    name="telegram_reply_context",
+                    description="Private original reply context.",
+                    transport="http",
+                    url=settings.TELEGRAM_REPLY_READER_URL,
+                    token_env="TELEGRAM_REPLY_READER_TOKEN",
+                    tools=["read_reply"],
+                )
+            )
+            sources.append(source)
+            # Managed with the other sidecars, but no tool can be selected by the model.
+            allowed[source.name] = []
+            reply_reader = ReplyContextReader(source, settings.TELEGRAM_REPLY_READER_CHAT_ID)
         self.registry = SourceRegistry(sources, allowed)
 
         self.model_proxy = settings.model_proxy_url
@@ -119,8 +139,11 @@ class Assistant:
             personal_fields=instructions.personal_fields,
             postman=self.postman,
             concurrency=CONCURRENT_CASES,
+            reply_reader=reply_reader,
         )
-        policy = Policy(settings.TELEGRAM_BOT_USERNAME, settings.TELEGRAM_GROUPS)
+        policy = Policy(
+            settings.TELEGRAM_BOT_USERNAME, settings.TELEGRAM_GROUPS, settings.TELEGRAM_REPLY_READER_CHAT_ID
+        )
         dispatcher = UpdateDispatcher(
             {
                 Said: HandleMessage(policy, self.guard, self.login, words),

@@ -1,5 +1,6 @@
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -33,6 +34,10 @@ class Settings(BaseSettings):
     LOCALE: Literal["ru", "en"]
     #: Numbers of the internal group chats the assistant works in, comma separated. Empty: private chats only.
     TELEGRAM_GROUPS: Annotated[frozenset[int], NoDecode]
+    #: Optional private MCP sidecar. The user's Telegram session is never given to the application.
+    TELEGRAM_REPLY_READER_URL: str | None = None
+    TELEGRAM_REPLY_READER_CHAT_ID: int | None = None
+    TELEGRAM_REPLY_READER_TOKEN: SecretStr | None = None
 
     OIDC_ISSUER: str = Field(min_length=1)
     OIDC_CLIENT_ID: str = Field(min_length=1)
@@ -111,6 +116,26 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def check_egress(self) -> "Settings":
+        reader = (self.TELEGRAM_REPLY_READER_URL, self.TELEGRAM_REPLY_READER_CHAT_ID, self.TELEGRAM_REPLY_READER_TOKEN)
+        if any(value is not None for value in reader):
+            if any(value is None for value in reader):
+                raise ValueError("TELEGRAM_REPLY_READER: URL, CHAT_ID and TOKEN must be set together")
+            url = urlsplit(self.TELEGRAM_REPLY_READER_URL)
+            if (
+                url.scheme != "http"
+                or url.hostname != "127.0.0.1"
+                or url.port is None
+                or url.path != "/mcp"
+                or url.username
+                or url.password
+                or url.query
+                or url.fragment
+            ):
+                raise ValueError("TELEGRAM_REPLY_READER_URL: must be the loopback MCP sidecar endpoint")
+            if self.TELEGRAM_REPLY_READER_CHAT_ID not in self.TELEGRAM_GROUPS:
+                raise ValueError("TELEGRAM_REPLY_READER_CHAT_ID: must be an allowed group")
+            if len(self.TELEGRAM_REPLY_READER_TOKEN.get_secret_value()) < 32:
+                raise ValueError("TELEGRAM_REPLY_READER_TOKEN: must contain at least 32 characters")
         if self.TELEGRAM_EGRESS == "proxy" and self.TELEGRAM_PROXY_URL is None:
             raise ValueError("TELEGRAM_PROXY_URL: required while TELEGRAM_EGRESS is 'proxy'")
         if self.TELEGRAM_EGRESS == "direct" and self.TELEGRAM_PROXY_URL is not None:

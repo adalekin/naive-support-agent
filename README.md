@@ -38,7 +38,7 @@ In the assistant's database, the conversation of a case, its labels and the mess
 
 ## Settings
 
-All settings come from the environment. None has a default, and the service won't start with one missing.
+All settings come from the environment. Required settings have no default. The optional reply reader below is disabled unless explicitly configured.
 
 | Variable | |
 |---|---|
@@ -69,6 +69,23 @@ All settings come from the environment. None has a default, and the service won'
 
 The variables named in `sources.toml` (`env`, `token_env`) are passed to their source and to nothing else.
 
+### Optional old-reply reader
+
+In a Telegram basic group, Bot API can omit the original message of an old reply. Bot and user accounts also have different message IDs. An installation can enable a private reader sidecar to recover that original for an authorized staff request. Existing complete Bot API originals take precedence. Ordinary group messages are still ignored and never archived.
+
+The acknowledgment carries a random, persisted `ctx_…` turn marker. The worker starts the context lookup and investigation only after successful delivery is recorded in the turn. Delivery failure, or an uncertain outcome after 60 seconds, closes the turn with an explicit error without reading the original. A worker retry or restart never resends a marked acknowledgment. In the fixed group, the reader searches only messages by the configured bot, matches that exact marker, then follows the actual reply chain: bot acknowledgment → authorized staff trigger → direct original. It never maps IDs by text or time. Missing, ambiguous, forwarded or cross-chat chains are unavailable, not guessed. A genuinely non-reply staff message needs no original. Existing requests without a marker cannot be recovered this way.
+
+Before enabling, obtain explicit consent for a Telegram user session. **The session grants access to the account, not just this group.** Only the reader code restricts it to one group. Provision a fresh, separately authorized session outside the application. Never copy a session already in use on another host: Telegram can invalidate a duplicated authorization key. Login and session provisioning are not part of the bot or Helm chart.
+
+1. Build the sidecar: `docker build --target reply-reader -t reply-reader:VERSION -f server/docker/Dockerfile server`. The default bot image does not contain Telethon.
+2. Give only the sidecar `REPLY_READER_API_ID`, `REPLY_READER_API_HASH`, `REPLY_READER_SESSION` (Telethon StringSession). Keep them out of the bot container and `sources.toml`.
+3. Set fixed `REPLY_READER_CHAT_ID`, numeric `REPLY_READER_BOT_ID` and `REPLY_READER_BOT_USERNAME` (without `@`). The user account must already belong to the group. The username is resolved to verify the numeric bot identity. This setup targets basic groups; a session without the peer's access hash cannot resolve an uncached private supergroup.
+4. Set required `REPLY_READER_EGRESS=direct` or `proxy` explicitly for the sidecar. In proxy mode, supply `REPLY_READER_PROXY_URL` through a sidecar-only Secret reference: `socks5://[user:password@]host:port`. Percent-encode credentials in the URL; the reader decodes them and resolves destinations through the proxy. The optional reader extra includes `python-socks[asyncio]`. Direct mode rejects a nonempty proxy URL; proxy mode requires a valid SOCKS5 URL. There is no direct fallback. The bot's own Telegram egress settings do not configure the separate reader.
+5. Give both containers the same random transport token, at least 32 characters: sidecar `REPLY_READER_TOKEN`, bot `TELEGRAM_REPLY_READER_TOKEN`. In the bot set `TELEGRAM_REPLY_READER_URL=http://127.0.0.1:8099/mcp` and `TELEGRAM_REPLY_READER_CHAT_ID` to the same fixed group, already listed in `TELEGRAM_GROUPS`. All three bot settings are required together. The endpoint binds only to loopback and requires the bearer token.
+6. Adapt `deploy/helm/reply-reader.example.yaml` as an installation-only overlay. Fill the empty IDs and bot username, replace the image tag, and provision its two referenced Secrets separately. Append the reader to the existing `extraContainers` list: Helm replaces lists rather than appending them. The chart exposes only the transport token to the bot. Do not commit credentials or installation IDs.
+
+The private tool is not exposed to the model. The worker invokes it only after staff authorization. Lookup is bounded to 3 searches of at most 3 bot results and 30 seconds including media download. Search indexing may lag; an unavailable original is explicitly reported to the model. Only the direct original is read, with at most one file of 20 MiB; unsupported files and albums are explicit incomplete context. Media processing has a separate 120-second bound. No nearby messages or album siblings are substituted. Text uses the existing personal-data masking; files have the same privacy limits as normal attachments. Context lives only in the encrypted case conversation and is deleted with that case. No separate history archive or message-content log is created.
+
 ## Running locally
 
 ```bash
@@ -81,13 +98,15 @@ This starts PostgreSQL and a Keycloak with the realm `support`. The realm has a 
 cd server
 uv sync
 uv run pytest
+# Include the optional reader and its local MCP/MTProto-fake tests:
+uv run --extra reply-reader pytest
 ```
 
 The tests use the `assistant_test` database of that PostgreSQL and fake every outside service. No test reaches Telegram, the provider or the model. To run the assistant itself with a bot of your own, put its settings in the environment and run `uv run alembic upgrade head`, then `uv run python cmd/bot/main.py`. Telegram hands a bot's updates to one reader only, so don't run it locally while the same bot runs elsewhere.
 
 ## Deploying
 
-The Helm chart is in `deploy/helm/naive-support-agent`, and `ci/example-values.yaml` there is a complete example. A tag `vX.Y.Z` publishes the image `ghcr.io/adalekin/naive-support-agent` and the chart to `oci://ghcr.io/adalekin/charts`. The chart runs one pod (a second reader of the bot's updates would conflict) and a migrations Job; the assistant waits for the schema before it reads anything.
+The Helm chart is in `deploy/helm/naive-support-agent`, and `ci/example-values.yaml` there is a complete example. A tag `vX.Y.Z` publishes the images `ghcr.io/adalekin/naive-support-agent:X.Y.Z` and `ghcr.io/adalekin/naive-support-agent:reply-reader-X.Y.Z`, and the chart to `oci://ghcr.io/adalekin/charts`. The chart runs one pod (a second reader of the bot's updates would conflict) and a migrations Job; the assistant waits for the schema before it reads anything.
 
 ## License
 
