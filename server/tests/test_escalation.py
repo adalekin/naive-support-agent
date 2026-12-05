@@ -114,7 +114,9 @@ async def test_rule_is_offered_to_the_responsible_person_and_instructions_stay(d
         reply(tool_use("submit_answer", {"kind": "reply", "text": "done", "attachments": [], **NO_PARTS})),
         reply({"type": "text", "text": ""}, stop_reason="end_turn"),
     ]
-    bot.telegram.message(GROUP, OLEG, "refund in full", reply_to_message=bot.telegram.in_thread(asked))
+    bot.telegram.message(
+        GROUP, OLEG, "@assistant_test_bot refund in full", reply_to_message=bot.telegram.in_thread(asked)
+    )
     await bot.step()
     assert "A charge without a result is refunded in full." in bot.telegram.texts(OLEG)[-1]
 
@@ -175,12 +177,10 @@ async def test_the_escalation_role_alone_is_called_and_takes_the_thread(database
     await bot.step()
     call = next(body for body in bot.telegram.sent_messages() if "A responsible person is needed." in body["text"])
     assert called(call) == [504]
-    model.replies += [
-        reply(tool_use("submit_answer", {"kind": "reply", "text": "noted", "attachments": [], **NO_PARTS})),
-        reply({"type": "text", "text": ""}, stop_reason="end_turn"),
-    ]
+    requests_before = len(model.requests)
     bot.telegram.message(GROUP, 504, "refund in full", reply_to_message=bot.telegram.in_thread(asked))
     await bot.step()
     async with database.unit_of_work() as session:
         case = await session.scalar(select(Case))
     assert case.owner_took_over is True
+    assert len(model.requests) == requests_before

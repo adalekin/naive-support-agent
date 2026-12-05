@@ -52,6 +52,7 @@ WORDS: dict[str, dict[str, str]] = {
         "only_you": "Позвать некого: другого ответственного нет, ответственный здесь вы. Вопрос остаётся за вами.",
         "rule_proposal": "Предлагаю правило для инструкций, чтобы такой кейс решался без вас:",
         "what_is_wrong": "Что не так с ответом? Напишите ответом на это сообщение, разберу заново.",
+        "what_is_wrong_group": "Что не так с ответом? Ответьте на это сообщение и упомяните бота, чтобы я разобрал кейс заново.",
         "fix_available": "Исправление доступно клиентам, клиенту можно сообщить.",
     },
     "en": {
@@ -98,6 +99,7 @@ WORDS: dict[str, dict[str, str]] = {
         "only_you": "There is nobody else to call: you are the only responsible person. The question is yours.",
         "rule_proposal": "A rule for the instructions, so that such a case is solved without you:",
         "what_is_wrong": "What is wrong with the answer? Reply to this message and I will look again.",
+        "what_is_wrong_group": "What is wrong with the answer? Reply to this message and mention the bot so I can look again.",
         "fix_available": "The fix is available to clients; the client can be told.",
     },
 }

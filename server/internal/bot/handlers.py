@@ -107,7 +107,7 @@ class HandleMessage(Handler[Said]):
                     desk.session, desk.outbox, event.sender_id, event.chat_id, event.sender_username, desk.now
                 )
             return
-        await self._accept(event, desk, staff, owner_mention=False)
+        await self._accept(event, desk, staff)
 
     async def _group(self, event: Said, desk: Desk) -> None:
         if event.chat_id not in self._policy.groups:
@@ -117,49 +117,33 @@ class HandleMessage(Handler[Said]):
         cases = CaseRepository(desk.session)
         thread = await cases.of_message(event.chat_id, event.reply_to.message_id) if event.reply_to else None
         to_assistant = self._policy.bot_username.lower() in event.mentioned_usernames
-        mentioned = await self._mentioned_bindings(event, desk) if not to_assistant and thread is None else []
-        if not (to_assistant or thread is not None or mentioned):
-            # Ordinary talk of the group: not kept, not journaled.
+        if not to_assistant and (thread is None or thread.owner_took_over):
             return
         if event.on_behalf_of_chat or event.sender_id is None:
-            if to_assistant or thread is not None:
+            if to_assistant:
                 await self._refused(event, desk, "on_behalf_of_chat")
             return
 
-        if thread is not None and not to_assistant:
-            await self._in_thread(event, desk, thread)
-            return
-        if to_assistant:
-            staff = await self._staff(event, desk, reply_in_chat=False)
-            if staff is not None:
-                await self._accept(event, desk, staff, owner_mention=False)
-            return
-
-        # The staff called someone by name: a case only if a responsible person was called about one.
-        try:
-            called = [staff for binding in mentioned if (staff := await self._guard.check(binding))]
-        except ProviderUnavailable:
-            logger.warning("Could not tell whether a responsible person was called: the provider is unavailable")
-            return
-        if not any(staff.takes_escalations for staff in called):
-            return
-        staff = await self._staff(event, desk, reply_in_chat=False)
-        if staff is not None:
-            await self._accept(event, desk, staff, owner_mention=True)
-
-    async def _in_thread(self, event: Said, desk: Desk, case: Case, staff: Staff | None = None) -> None:
-        if case.owner_took_over:
-            return
-        staff = staff or await self._staff(event, desk, reply_in_chat=False)
+        staff = await self._staff(event, desk, reply_in_chat=False, silent=not to_assistant)
         if staff is None:
+            return
+        if thread is not None:
+            await self._in_thread(event, desk, thread, staff, addressed=to_assistant)
+        else:
+            await self._accept(event, desk, staff)
+
+    async def _in_thread(self, event: Said, desk: Desk, case: Case, staff: Staff, *, addressed: bool = True) -> None:
+        if case.owner_took_over:
             return
         cases = CaseRepository(desk.session)
         if staff.takes_escalations and staff.identity.subject != case.staff_subject:
-            # The responsible person answered: the assistant stops writing in the thread and offers
-            # them a rule for the instructions instead.
             case.owner_took_over = True
-            await cases.remember_message(event.chat_id, event.message_id, case.id, MessageRole.REQUEST)
-            await cases.enqueue(case, TurnKind.OWNER_ANSWER, turn_payload(event, staff))
+            # Takeover is silent unless the responsible person addressed the assistant.
+            if addressed:
+                await cases.remember_message(event.chat_id, event.message_id, case.id, MessageRole.REQUEST)
+                await cases.enqueue(case, TurnKind.OWNER_ANSWER, turn_payload(event, staff))
+            return
+        if not addressed:
             return
         replied = await cases.message(event.chat_id, event.reply_to.message_id) if event.reply_to else None
         kind = (
@@ -170,7 +154,7 @@ class HandleMessage(Handler[Said]):
         await cases.remember_message(event.chat_id, event.message_id, case.id, MessageRole.REQUEST)
         await cases.enqueue(case, kind, turn_payload(event, staff))
 
-    async def _accept(self, event: Said, desk: Desk, staff: Staff, *, owner_mention: bool) -> None:
+    async def _accept(self, event: Said, desk: Desk, staff: Staff) -> None:
         cases = CaseRepository(desk.session)
         # A reply in a private chat to a message of a case continues that case.
         if event.chat_type == "private" and event.reply_to is not None:
@@ -180,36 +164,36 @@ class HandleMessage(Handler[Said]):
                 return
 
         case = await cases.open(event.chat_id, event.message_id, event.chat_type == "private", staff.identity.subject)
-        kind = TurnKind.OWNER_MENTION if owner_mention else TurnKind.REQUEST
         payload = turn_payload(event, staff)
         if event.chat_id == self._policy.reply_reader_chat_id and event.reply_to is None:
             # Kept with the turn so retries use the same exact cross-account correlation.
             payload["reply_context_marker"] = f"ctx_{uuid.uuid4().hex}"
-            payload["reply_context_ack"] = "needed" if owner_mention else "pending"
-        turn = await cases.enqueue(case, kind, payload)
-        if not owner_mention:
-            # Said before the model is called: an investigation takes minutes.
-            desk.outbox.add(
-                Send(
-                    event.chat_id,
-                    Text(
-                        self._words.say("taken_context", marker=payload["reply_context_marker"])
-                        if "reply_context_marker" in payload
-                        else self._words.say("taken")
-                    ),
-                    reply_to=event.message_id,
-                    thread_id=event.thread_id,
-                    case_id=case.id,
-                    ack_turn_id=turn.id if "reply_context_marker" in payload else None,
-                )
+            payload["reply_context_ack"] = "pending"
+        turn = await cases.enqueue(case, TurnKind.REQUEST, payload)
+        # Said before the model is called: an investigation takes minutes.
+        desk.outbox.add(
+            Send(
+                event.chat_id,
+                Text(
+                    self._words.say("taken_context", marker=payload["reply_context_marker"])
+                    if "reply_context_marker" in payload
+                    else self._words.say("taken")
+                ),
+                reply_to=event.message_id,
+                thread_id=event.thread_id,
+                case_id=case.id,
+                ack_turn_id=turn.id if "reply_context_marker" in payload else None,
             )
+        )
 
-    async def _staff(self, event: Said, desk: Desk, *, reply_in_chat: bool) -> Staff | None:
+    async def _staff(self, event: Said, desk: Desk, *, reply_in_chat: bool, silent: bool = False) -> Staff | None:
         """The sender as a member of staff who may use the assistant now, or None."""
         assert event.sender_id is not None
         try:
             staff = await self._guard.check(event.sender_id)
         except ProviderUnavailable:
+            if silent:
+                return None
             bound = await StaffRepository(desk.session).by_telegram(event.sender_id)
             if bound is not None:
                 desk.outbox.add(
@@ -222,29 +206,16 @@ class HandleMessage(Handler[Said]):
                 )
             return None
         if staff is not None and staff.may_use:
-            # Kept for recognising a mention of this person, never for deciding who they are.
-            if event.sender_username != staff.binding.telegram_username:
+            if not silent and event.sender_username != staff.binding.telegram_username:
                 await desk.session.execute(
                     update(StaffBinding)
                     .where(StaffBinding.telegram_user_id == staff.binding.telegram_user_id)
                     .values(telegram_username=event.sender_username)
                 )
             return staff
-        if staff is not None or not reply_in_chat:
+        if not silent and (staff is not None or not reply_in_chat):
             await self._refused(event, desk, "no_role" if staff is not None else "not_bound")
         return None
-
-    async def _mentioned_bindings(self, event: Said, desk: Desk) -> list[int]:
-        staff = StaffRepository(desk.session)
-        found = []
-        for username in event.mentioned_usernames:
-            binding = await staff.by_username(username)
-            if binding is not None:
-                found.append(binding.telegram_user_id)
-        for telegram_user_id in event.mentioned_ids:
-            if await staff.by_telegram(telegram_user_id) is not None:
-                found.append(telegram_user_id)
-        return found
 
     @staticmethod
     async def _refused(event: Said, desk: Desk, reason: str) -> None:
@@ -290,7 +261,7 @@ class HandlePress(Handler[Pressed]):
             desk.outbox.add(
                 Send(
                     event.chat_id,
-                    Text(self._words.say("what_is_wrong")),
+                    Text(self._words.say("what_is_wrong" if case.private else "what_is_wrong_group")),
                     reply_to=event.message_id,
                     case_id=case.id,
                     role=MessageRole.FEEDBACK_QUESTION,

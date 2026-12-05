@@ -2,6 +2,8 @@
 
 A Telegram assistant for support staff. A staff member forwards a client's message or describes a case. The assistant checks the organization's data, code and interface, then says what happened, whose error it is, what to tell the client and who does what next. It only reads and advises. It changes no data, refunds nothing, files no tasks and never writes to clients. When it can't find the answer, it calls a responsible person and hands over what it has already checked.
 
+In groups, mention the configured bot username (`TELEGRAM_BOT_USERNAME`) to start or continue a case. Mentioning a person or replying in a case without tagging the bot does not trigger a response. An authorized escalation responder can still take over a case by replying without tagging the bot. In private chats, no mention is needed.
+
 Nothing about the organization or its product is in this repository. Each installation brings its own instructions, sources, chats and identity provider.
 
 ## What an installation needs

@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import select, update
 
 from internal.bot.outbox import Outbox
-from internal.entity import Case, CaseState, JournalEntry, JournalKind
+from internal.entity import Case, CaseState, CaseTurn, JournalEntry, JournalKind
 from tests.fake_model import FakeModel, reply, tool_use
 from tests.harness import GROUP, Harness
 
@@ -160,7 +160,7 @@ async def test_role_removed_then_a_reply_in_yesterdays_thread_gets_nothing(bot, 
     bot.telegram.message(
         GROUP,
         ANNA,
-        "and yesterday?",
+        "@assistant_test_bot and yesterday?",
         reply_to_message={"message_id": answer_id, "chat": {"id": GROUP, "type": "supergroup"}, "date": 1},
     )
     await bot.step()
@@ -178,7 +178,48 @@ async def test_group_talk_without_a_mention_is_ignored_without_trace(bot, model,
     assert await journal(database, JournalKind.REFUSED) == []
 
 
-async def test_a_reply_in_the_thread_continues_the_same_case(bot, model, database):
+@pytest.mark.parametrize("chat_type", ["group", "supergroup"])
+async def test_staff_mention_without_bot_is_ignored(bot, model, database, chat_type):
+    model.replies += [classified(True), *answer("Declined by the bank.")]
+    bot.telegram.message(GROUP, ANNA, "@oleg_owner client@example.com cannot pay", chat_type=chat_type)
+    await bot.step()
+    assert bot.telegram.sent == [] and model.requests == []
+    async with database.unit_of_work() as session:
+        assert await session.scalar(select(Case)) is None
+
+
+@pytest.mark.parametrize("chat_type", ["group", "supergroup"])
+async def test_bot_and_staff_mentions_together_are_an_explicit_request(bot, model, chat_type):
+    model.replies += answer("Declined by the bank.")
+    bot.telegram.message(
+        GROUP, ANNA, "@oleg_owner @Assistant_Test_Bot client@example.com cannot pay", chat_type=chat_type
+    )
+    await bot.step()
+    assert bot.telegram.texts(GROUP) == ["On it.", "Declined by the bank."]
+    assert len(model.requests) == 3
+
+
+@pytest.mark.parametrize(
+    "sender, provider_down", [(ANNA, False), (OLEG, False), (OLEG, True), (EVE, False), (STRANGER, False)]
+)
+async def test_reply_without_bot_mention_is_silent_but_owner_can_take_over(bot, model, database, sender, provider_down):
+    model.replies += answer("First answer.", state="waiting_client") + answer("Unexpected answer.")
+    bot.telegram.message(GROUP, ANNA, "@assistant_test_bot client@example.com cannot pay")
+    await bot.step()
+    answer_id = bot.telegram.number_of("First answer.")
+    sent_before, calls_before = list(bot.telegram.sent), len(model.requests)
+    bot.provider.down = provider_down
+    bot.telegram.message(GROUP, sender, "Follow-up", reply_to_message=bot.telegram.in_thread(answer_id))
+    await bot.step()
+    assert bot.telegram.sent == sent_before and len(model.requests) == calls_before
+    assert await journal(database, JournalKind.REFUSED) == []
+    async with database.unit_of_work() as session:
+        cases = list(await session.scalars(select(Case)))
+        assert len(cases) == 1 and cases[0].owner_took_over is (sender == OLEG and not provider_down)
+        assert len(list(await session.scalars(select(CaseTurn)))) == 1
+
+
+async def test_a_tagged_reply_in_the_thread_continues_the_same_case(bot, model, database):
     model.replies += answer("First answer about <<email_1>>.", state="waiting_client")
     asked = bot.telegram.message(GROUP, ANNA, "@assistant_test_bot client@example.com cannot pay")
     await bot.step()
@@ -191,7 +232,7 @@ async def test_a_reply_in_the_thread_continues_the_same_case(bot, model, databas
     bot.telegram.message(
         GROUP,
         ANNA,
-        "how many times this week?",
+        "@assistant_test_bot how many times this week?",
         reply_to_message={"message_id": answer_id, "chat": {"id": GROUP, "type": "supergroup"}, "date": 1},
     )
     await bot.step()
@@ -216,22 +257,6 @@ async def test_two_cases_each_answered_under_its_own_message(bot, model):
     assert answers == {first, second}
 
 
-async def test_responsible_person_called_not_about_a_case_gets_nothing(bot, model, database):
-    model.replies.append(classified(False))
-    bot.telegram.message(GROUP, ANNA, "@oleg_owner when is the call?")
-    await bot.step()
-    assert bot.telegram.sent == []
-    async with database.unit_of_work() as session:
-        assert list(await session.scalars(select(Case))) == []
-
-
-async def test_responsible_person_called_about_a_case_the_assistant_takes_it(bot, model):
-    model.replies += [classified(True), *answer("Declined by the bank.")]
-    bot.telegram.message(GROUP, ANNA, "@oleg_owner client@example.com payment failed")
-    await bot.step()
-    assert bot.telegram.texts(GROUP) == ["On it.", "Declined by the bank."]
-
-
 async def test_responsible_person_answered_in_the_thread_the_assistant_stops(bot, model, database):
     model.replies += answer("Looking.", state="waiting_owner")
     asked = bot.telegram.message(GROUP, ANNA, "@assistant_test_bot refund for client@example.com?")
@@ -242,12 +267,12 @@ async def test_responsible_person_answered_in_the_thread_the_assistant_stops(bot
         reply({"type": "text", "text": ""}, stop_reason="end_turn"),
     ]
     in_thread = {"message_id": asked, "chat": {"id": GROUP, "type": "supergroup"}, "date": 1}
-    bot.telegram.message(GROUP, OLEG, "refund in full", reply_to_message=in_thread)
+    bot.telegram.message(GROUP, OLEG, "@assistant_test_bot refund in full", reply_to_message=in_thread)
     await bot.step()
     assert bot.telegram.texts(GROUP) == ["On it.", "Looking."]
     assert "Refund in full" in bot.telegram.texts(OLEG)[0]
     requests_before = len(model.requests)
-    bot.telegram.message(GROUP, ANNA, "thanks", reply_to_message=in_thread)
+    bot.telegram.message(GROUP, ANNA, "@assistant_test_bot thanks", reply_to_message=in_thread)
     await bot.step()
     assert len(model.requests) == requests_before
     assert bot.telegram.texts(GROUP) == ["On it.", "Looking."]
@@ -276,13 +301,13 @@ async def test_answer_rated_not_helpful_asks_what_is_wrong_and_looks_again(bot, 
     bot.telegram.press(ANNA, GROUP, answer_id, "f:1:down")
     await bot.step()
     question = bot.telegram.texts(GROUP)[-1]
-    assert question.startswith("What is wrong")
+    assert question.startswith("What is wrong") and "mention the bot" in question
     question_id = bot.telegram.number_of("What is wrong")
     model.replies += answer("The card was fine; the limit was hit.")
     bot.telegram.message(
         GROUP,
         ANNA,
-        "the card is fine",
+        "@assistant_test_bot the card is fine",
         reply_to_message={"message_id": question_id, "chat": {"id": GROUP, "type": "supergroup"}, "date": 1},
     )
     await bot.step()
@@ -322,7 +347,7 @@ async def test_fix_released_is_told_in_the_thread(bot, model, database):
         assert (await session.scalar(select(Case))).state is CaseState.RESOLVED
 
 
-async def test_responsible_person_bound_through_sign_in_is_recognised_when_mentioned(database, httpx_mock, model):
+async def test_signed_in_responsible_person_is_not_an_implicit_bot_trigger(database, httpx_mock, model):
     bot = await Harness(database, httpx_mock, model).start()
     await bot.bind(ANNA, "sub-anna", "anna_s")
     bot.telegram.private(OLEG, "hello", sender_extra={"username": "oleg_owner"})
@@ -332,9 +357,10 @@ async def test_responsible_person_bound_through_sign_in_is_recognised_when_menti
         later = datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=10)
         await bot.login.poll_due(session, Outbox(), later)
     model.replies += [classified(True), *answer("Declined by the bank.")]
+    sent_before = list(bot.telegram.sent)
     bot.telegram.message(GROUP, ANNA, "@oleg_owner client@example.com payment failed")
     await bot.step()
-    assert bot.telegram.texts(GROUP)[-2:] == ["On it.", "Declined by the bank."]
+    assert bot.telegram.sent == sent_before and model.requests == []
 
 
 async def test_an_update_that_fails_is_skipped_and_the_next_one_is_handled(bot, model, monkeypatch):

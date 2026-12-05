@@ -9,11 +9,36 @@ from sqlalchemy import select, text
 
 from internal.bot import worker as worker_module
 from internal.bot.retention import RetentionSweeper
-from internal.entity import Case, CaseTurn
+from internal.entity import Case, CaseTurn, TurnKind
+from internal.repository import CaseRepository
 from internal.telegram import ChatClosed, TelegramUnavailable
 from tests.fake_model import FakeModel
 from tests.harness import GROUP, Harness
 from tests.test_requests import ANNA, OLEG, STRANGER, answer, classified
+
+
+async def enqueue_legacy_owner_mention(database, message_id, text):
+    async with database.unit_of_work() as session:
+        cases = CaseRepository(session)
+        case = await cases.open(GROUP, message_id, False, "sub-anna")
+        await cases.enqueue(
+            case,
+            TurnKind.OWNER_MENTION,
+            {
+                "staff_telegram_id": ANNA,
+                "staff_subject": "sub-anna",
+                "staff_account": "anna",
+                "chat_id": GROUP,
+                "message_id": message_id,
+                "thread_id": None,
+                "text": text,
+                "forwarded": False,
+                "attachments": [],
+                "quoted": None,
+                "reply_context_marker": "ctx_legacy",
+                "reply_context_ack": "needed",
+            },
+        )
 
 
 @pytest.fixture
@@ -60,11 +85,16 @@ async def test_old_original_in_model_before_investigation_and_case_retention(bot
         assert await session.scalar(select(CaseTurn)) is None
 
 
-@pytest.mark.parametrize("scenario", ["ordinary", "stranger", "revoked", "other_chat", "local_original"])
+@pytest.mark.parametrize(
+    "scenario", ["ordinary", "staff_mention", "stranger", "revoked", "other_chat", "local_original"]
+)
 async def test_reader_never_bypasses_authorization_or_local_original(bot, database, scenario):
     bot, model, reader = bot
     if scenario == "ordinary":
         bot.telegram.message(GROUP, ANNA, "ordinary client message")
+    elif scenario == "staff_mention":
+        await bot.bind(OLEG, "sub-oleg", "oleg_owner")
+        bot.telegram.message(GROUP, ANNA, "@oleg_owner investigate")
     elif scenario == "stranger":
         bot.telegram.message(GROUP, STRANGER, "@assistant_test_bot investigate")
     elif scenario == "revoked":
@@ -84,7 +114,7 @@ async def test_reader_never_bypasses_authorization_or_local_original(bot, databa
         assert bot.telegram.sent_messages()[0]["text"] == "On it."
     else:
         assert model.requests == []
-    if scenario == "ordinary":
+    if scenario in ("ordinary", "staff_mention"):
         async with database.unit_of_work() as session:
             assert await session.scalar(select(Case)) is None
 
@@ -169,11 +199,12 @@ async def test_interrupted_pending_delivery_is_bounded_and_never_resent(bot, dat
 async def test_worker_retry_uses_persisted_delivery_without_duplicate_ack(bot, database, monkeypatch, owner_mention):
     bot, model, reader = bot
     if owner_mention:
-        await bot.bind(OLEG, "sub-oleg", "oleg_owner")
         model.replies += [classified(True), classified(True)]
+        await enqueue_legacy_owner_mention(database, 42, "@oleg_owner investigate")
+    else:
+        bot.telegram.message(GROUP, ANNA, "@assistant_test_bot investigate")
+        await bot.listener.read_once(wait_seconds=0)
     model.replies += answer("Seen.")
-    bot.telegram.message(GROUP, ANNA, "@oleg_owner investigate" if owner_mention else "@assistant_test_bot investigate")
-    await bot.listener.read_once(wait_seconds=0)
     agent = bot.worker._agent
     run = agent.run
     calls = 0
@@ -204,12 +235,11 @@ async def test_worker_retry_uses_persisted_delivery_without_duplicate_ack(bot, d
         assert (await session.scalar(select(CaseTurn))).done_at is not None
 
 
-async def test_owner_conversation_classification_still_precedes_ack_and_fetch(bot, database):
+async def test_legacy_owner_conversation_classification_precedes_ack_and_fetch(bot, database):
     bot, model, reader = bot
-    await bot.bind(OLEG, "sub-oleg", "oleg_owner")
     model.replies += [classified(False)]
-    bot.telegram.message(GROUP, ANNA, "@oleg_owner when is the call?")
-    await bot.step()
+    await enqueue_legacy_owner_mention(database, 42, "@oleg_owner when is the call?")
+    await bot.worker.drain_all()
     assert bot.telegram.sent_messages() == []
     reader.read.assert_not_awaited()
     async with database.unit_of_work() as session:
